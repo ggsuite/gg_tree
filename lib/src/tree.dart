@@ -31,8 +31,14 @@ class Tree<T extends Json> {
        _key = key,
        _children = [...children],
        _parent = parent {
-    _init(parent);
-    _makeKeysUnique();
+    try {
+      _init(parent);
+      _makeKeysUnique();
+    } finally {
+      // Also when the constructor fails: children taken from other nodes
+      // before are gone there, and their listeners have to hear of it.
+      _Reports.deliver();
+    }
   }
 
   /// Example instance for test purposes
@@ -83,8 +89,10 @@ class Tree<T extends Json> {
 
   /// Function to validate json keys.
   ///
-  /// The default allows JSON identifiers that do not start with an
-  /// underscore. A function of your own is the only rule that counts.
+  /// The default allows JSON identifiers. A node that is created with the
+  /// default must not start with an underscore either; setting [key] later
+  /// does not check that. A function of your own is the only rule that
+  /// counts.
   final bool Function(String key) isValidJsonKey;
 
   /// The original unnamed key.
@@ -150,22 +158,28 @@ class Tree<T extends Json> {
   /// Set the parent
   set parent(Tree<T>? parent) {
     _throwWhenReadonly();
+    parent?._throwIfAncestor(this);
 
     final oldParent = _parent;
-    final oldIndex = _indexToReport(oldParent);
+    final oldIndex = _takeOutOf(oldParent);
 
     // Also bump here: on detach (parent = null) the old parent loses a
     // child without any _makeKeysUnique call being made.
     _structureEpoch++;
 
-    _parent?._children.remove(this);
     _parent = parent;
 
-    if (_parent?._children.contains(this) == false) {
-      _parent?._children.add(this);
+    var newIndex = -1;
+    if (parent != null) {
+      final siblings = parent._children;
+      newIndex = siblings.indexOf(this);
+      if (newIndex < 0) {
+        siblings.add(this);
+        newIndex = siblings.length - 1;
+      }
     }
 
-    _reportPlace(oldParent, oldIndex);
+    _reportPlace(oldParent, oldIndex, newIndex);
     _parent?._makeKeysUnique();
     _Reports.deliver();
   }
@@ -344,13 +358,20 @@ class Tree<T extends Json> {
   /// - An error thrown by the listener is reported to the current zone and
   ///   does not affect the change or other listeners.
   void addListener(TreeListener<T> listener) {
-    (_listeners ??= []).add(listener);
+    // The list is replaced and never changed: a change that is still to be
+    // reported keeps the listeners of its time.
+    _listeners = [...?_listeners, listener];
     _Reports.listenerCount++;
   }
 
   /// Removes a [listener] added before. Does nothing when it is unknown.
+  ///
+  /// The listener is not called any more, not even for changes that have
+  /// happened already and are still to be reported.
   void removeListener(TreeListener<T> listener) {
-    if (_listeners?.remove(listener) == true) {
+    final index = _listeners?.indexOf(listener) ?? -1;
+    if (index >= 0) {
+      _listeners = [..._listeners!]..removeAt(index);
       _Reports.listenerCount--;
     }
   }
@@ -783,10 +804,9 @@ class Tree<T extends Json> {
     // that cannot be there yet. Attach directly instead.
     if (parent != null) {
       parent._children.add(this);
-      _reportPlace(null, -1);
+      _reportPlace(null, -1, parent._children.length - 1);
       parent._makeKeysUnique();
     }
-    _Reports.deliver();
   }
 
   // ...........................................................................
@@ -794,15 +814,47 @@ class Tree<T extends Json> {
   ///
   /// The caller makes the keys unique and delivers the reports.
   void _moveTo(Tree<T> parent, int index) {
-    final oldParent = _parent;
-    final oldIndex = _indexToReport(oldParent);
-    final siblings = parent._children;
+    parent._throwIfAncestor(this);
 
-    oldParent?._children.remove(this);
+    final oldParent = _parent;
+    final oldIndex = _takeOutOf(oldParent);
+    final siblings = parent._children;
+    final newIndex = index > siblings.length ? siblings.length : index;
+
     _parent = parent;
-    siblings.insert(index > siblings.length ? siblings.length : index, this);
+    siblings.insert(newIndex, this);
     _structureEpoch++;
-    _reportPlace(oldParent, oldIndex);
+    _reportPlace(oldParent, oldIndex, newIndex);
+  }
+
+  // ...........................................................................
+  /// Removes this node from the children of [parent] and returns the
+  /// position it had there, or -1.
+  int _takeOutOf(Tree<T>? parent) {
+    final index = parent?._children.indexOf(this) ?? -1;
+    if (index >= 0) {
+      parent!._children.removeAt(index);
+    }
+    return index;
+  }
+
+  // ...........................................................................
+  /// Throws when [child] is this node or one of the nodes above it. As a
+  /// child of this node it would close a circle.
+  void _throwIfAncestor(Tree<T> child) {
+    // Only a node that has children can be above another one
+    if (!identical(child, this) && child._children.isEmpty) {
+      return;
+    }
+
+    for (Tree<T>? node = this; node != null; node = node._parent) {
+      if (identical(node, child)) {
+        throw ArgumentError(
+          'Node "${child.key}" cannot become a child of "$key": '
+          'it is that node or one of the nodes above it.',
+        );
+      }
+    }
   }
 
   FutureOr<void> _visitFutureOr(
@@ -877,13 +929,13 @@ class Tree<T extends Json> {
           continue;
         }
 
+        _parent?._throwIfAncestor(child);
         child._throwWhenReadonly();
         final oldParent = child._parent;
-        final oldIndex = child._indexToReport(oldParent);
-        oldParent?._children.remove(child);
-        child
-          .._parent = this
-          .._reportPlace(oldParent, oldIndex);
+        if (oldParent != null) {
+          child._reportRemoved(oldParent, child._takeOutOf(oldParent));
+        }
+        child._parent = this;
       }
     } catch (_) {
       // Children attached before the throw keep pointing to this node.
@@ -894,6 +946,25 @@ class Tree<T extends Json> {
 
     if (hasDuplicates) {
       _removeDuplicateChildren();
+    }
+
+    _reportAdoptedChildren();
+  }
+
+  // ...........................................................................
+  /// Tells the listeners of the children that they have got this node as
+  /// their parent. Nobody above needs to be told: this node is new, and
+  /// whoever hears of it hears of it as a whole.
+  void _reportAdoptedChildren() {
+    if (_Reports.listenerCount == 0) {
+      return;
+    }
+
+    for (var i = 0; i < _children.length; i++) {
+      final child = _children[i];
+      if (child._hasListeners) {
+        child._reportAdded(this, i, [child]);
+      }
     }
   }
 
@@ -1108,7 +1179,7 @@ class Tree<T extends Json> {
 
     final node = findNode(q.node).._throwWhenReadonly();
     final observers = node._observers;
-    final oldValue = observers.isEmpty ? null : node._dataBefore(q);
+    final oldValue = observers.isEmpty ? null : node._dataToRemove(q);
 
     if (q.data.isEmpty) {
       node.data.clear();
@@ -1383,8 +1454,11 @@ class Tree<T extends Json> {
 
     // Without wildcards the path addresses one node, wherever this node is
     final hasWildcards = segments.any((e) => e == '*' || e == '**');
-    final literal = hasWildcards ? null : root._relative(segments);
-    if (literal != null) {
+    if (!hasWildcards) {
+      final literal = root._relative(segments);
+      if (literal == null && throwWhenNotFound) {
+        _throwLiteralPathNotFound(segments);
+      }
       return literal;
     }
 
@@ -1457,7 +1531,26 @@ class Tree<T extends Json> {
   }
 
   // ...........................................................................
-  void _throwAbsolutePathNotFound(
+  /// Throws for an absolute [path] without wildcards that leads nowhere. The
+  /// message lists what is below the last node the path does lead to.
+  Never _throwLiteralPathNotFound(List<String> path) {
+    var node = root;
+    final okSegments = <String>[];
+
+    for (final segment in path) {
+      final child = node.childByKey(segment);
+      if (child == null) {
+        break;
+      }
+      node = child;
+      okSegments.add(segment);
+    }
+
+    _throwAbsolutePathNotFound(path, node, okSegments);
+  }
+
+  // ...........................................................................
+  Never _throwAbsolutePathNotFound(
     Iterable<String> path,
     Tree<T> node,
     List<String> okSegments,

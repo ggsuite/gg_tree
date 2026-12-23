@@ -33,6 +33,28 @@ void main() {
         });
       }
 
+      for (final path in ['nums.int', '/nums/int/', 'nums/', '.nums']) {
+        test('returns true for "$path", which is written another way', () {
+          expect(change.touches(path), isTrue);
+        });
+      }
+
+      test('takes an item of a list as a part of the list', () {
+        TreeDataChange<ExampleData> at(String dataPath) => TreeDataChange(
+          node: change.node,
+          dataPath: dataPath,
+          oldValue: null,
+          newValue: null,
+        );
+
+        expect(at('list[1]').touches('list'), isTrue);
+        expect(at('list').touches('list[1]'), isTrue);
+        expect(at('list[1]').touches('list[1]/x'), isTrue);
+        expect(at('list[1][0]').touches('list[1]'), isTrue);
+        expect(at('list[1]').touches('list[2]'), isFalse);
+        expect(at('lists').touches('list[1]'), isFalse);
+      });
+
       test('returns true for every path when all data were replaced', () {
         final all = TreeDataChange(
           node: Tree.example(),

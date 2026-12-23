@@ -13,6 +13,27 @@
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
 - Report the changes of a tree to listeners
 - Name the users in index.jsonc
+- Fix what a review of the change reports has found
+
+Deliver the reports of a constructor at its end, also when it fails
+Report a node created with children as a whole
+Do not call a listener that was removed, nor one added after the change
+Let touches() understand items of lists and other spellings of a path
+Report what remove() really removes, and fail as without a listener
+Keep attaching many children fast while any tree has a listener
+Refuse to make a node a child of itself or of a node below it
+List existing paths when an absolute path leads nowhere
+Describe the new methods in the README and the fixes in the CHANGELOG
+
+### Fixed
+
+- `setReadOnly(false, recursive: true)` makes the nodes below writable again
+- `visit(topDown: false)` applies `where`
+- `findNode` and `findNodeOrNull` find absolute paths at the root and in
+other branches, and list existing paths when a path leads nowhere
+- `set` and `remove` do not write into a read-only node a query addresses
+- A key validator of one's own is the only rule for keys
+- A node cannot become a child of itself or of a node below it
 
 ## 2.8.0 - 2026-09-02
 

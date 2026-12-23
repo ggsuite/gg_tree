@@ -13,8 +13,8 @@ part of 'tree.dart';
 /// interrupt the report of the current change, so every listener gets all
 /// changes in the order they have happened.
 abstract final class _Reports {
-  /// The number of listeners of all trees. While it is zero, changing a tree
-  /// costs nothing but this check.
+  /// The number of listeners of all trees. While it is zero, a change does
+  /// not look for the nodes that observe it.
   static int listenerCount = 0;
 
   static final Queue<void Function()> _queue = Queue<void Function()>();
@@ -67,9 +67,18 @@ extension _TreeReport<T extends Json> on Tree<T> {
       return;
     }
 
+    // Who listens is decided now, at the time of the change. The lists are
+    // replaced and never changed, see [Tree.addListener].
+    final listeners = [for (final observer in observers) observer._listeners!];
+
     _Reports.add(() {
-      for (final observer in observers) {
-        for (final listener in [...?observer._listeners]) {
+      for (var i = 0; i < observers.length; i++) {
+        final observer = observers[i];
+        for (final listener in listeners[i]) {
+          if (!observer._isListening(listener, listeners[i])) {
+            continue;
+          }
+
           // A failing listener must neither keep the others from being
           // called nor make the change itself fail.
           try {
@@ -83,10 +92,46 @@ extension _TreeReport<T extends Json> on Tree<T> {
   }
 
   // ...........................................................................
-  /// Returns the value the [query] addresses in the data of this node
-  Object? _dataBefore(TreeQuery query) => query.dataPath.isEmpty
-      ? <String, dynamic>{..._data}
-      : _data.getOrNull<Object>(query.data);
+  /// Returns false when [listener] has been removed since [listenersBefore]
+  bool _isListening(
+    TreeListener<T> listener,
+    List<TreeListener<T>> listenersBefore,
+  ) =>
+      identical(_listeners, listenersBefore) ||
+      (_listeners?.contains(listener) ?? false);
+
+  // ...........................................................................
+  /// Returns the value [Tree.set] is about to replace, or null when it cannot
+  /// be read. The write that follows then fails with an error of its own.
+  Object? _dataBefore(TreeQuery query) {
+    if (query.dataPath.isEmpty) {
+      return <String, dynamic>{..._data};
+    }
+
+    try {
+      return _data.getOrNull<Object>(query.data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ...........................................................................
+  /// Returns the value [Tree.remove] is about to take away. As there, each
+  /// segment is a key, and never an index into a list.
+  Object? _dataToRemove(TreeQuery query) {
+    if (query.dataPath.isEmpty) {
+      return <String, dynamic>{..._data};
+    }
+
+    Object? value = _data;
+    for (final segment in query.dataPath.split('/')) {
+      if (value is! Map) {
+        return null;
+      }
+      value = value[segment];
+    }
+    return value;
+  }
 
   // ...........................................................................
   /// Queues the report of a changed value in the data of this node
@@ -96,6 +141,10 @@ extension _TreeReport<T extends Json> on Tree<T> {
     required Object? newValue,
     required List<Tree<T>> observers,
   }) {
+    if (observers.isEmpty) {
+      return;
+    }
+
     // Maps and lists are compared by identity, and the same instance may
     // have got another content. Only primitives can be told to be unchanged.
     final isPrimitive = newValue is! Map && newValue is! List;
@@ -117,61 +166,71 @@ extension _TreeReport<T extends Json> on Tree<T> {
   // ...........................................................................
   /// Queues the report of a changed key
   void _reportKey(String oldKey) {
-    if (_Reports.listenerCount == 0 || oldKey == _key) {
+    if (oldKey == _key) {
       return;
     }
 
-    _report(
-      TreeKeyChange(node: this, oldKey: oldKey, newKey: _key),
-      _observers,
-    );
+    final observers = _observers;
+    if (observers.isNotEmpty) {
+      _report(
+        TreeKeyChange(node: this, oldKey: oldKey, newKey: _key),
+        observers,
+      );
+    }
   }
-
-  // ...........................................................................
-  /// The position within the [parent], or -1 when nobody listens
-  int _indexToReport(Tree<T>? parent) =>
-      parent == null || _Reports.listenerCount == 0
-      ? -1
-      : parent._children.indexOf(this);
 
   // ...........................................................................
   /// Queues the report of a changed place in the tree.
   ///
   /// - [oldParent] and [oldIndex] The place before the change
-  void _reportPlace(Tree<T>? oldParent, int oldIndex) {
+  /// - [newIndex] The position within the parent the node has now
+  void _reportPlace(Tree<T>? oldParent, int oldIndex, int newIndex) {
     if (_Reports.listenerCount == 0) {
       return;
     }
 
     final newParent = _parent;
-    final newIndex = _indexToReport(newParent);
 
-    if (identical(oldParent, newParent)) {
-      if (newParent != null && oldIndex != newIndex) {
-        _report(
-          TreeMoveChange(
-            node: this,
-            parent: newParent,
-            oldIndex: oldIndex,
-            newIndex: newIndex,
-          ),
-          _observers,
-        );
+    if (!identical(oldParent, newParent)) {
+      if (oldParent != null) {
+        _reportRemoved(oldParent, oldIndex);
       }
+      if (newParent != null) {
+        _reportAdded(newParent, newIndex, _observers);
+      }
+    } else if (newParent != null && oldIndex != newIndex) {
+      _report(
+        TreeMoveChange(
+          node: this,
+          parent: newParent,
+          oldIndex: oldIndex,
+          newIndex: newIndex,
+        ),
+        _observers,
+      );
+    }
+  }
+
+  // ...........................................................................
+  /// Queues the report that this node has been taken out of [oldParent]
+  void _reportRemoved(Tree<T> oldParent, int oldIndex) {
+    if (_Reports.listenerCount == 0) {
       return;
     }
 
-    if (oldParent != null) {
-      _report(
-        TreeRemoveChange(node: this, parent: oldParent, index: oldIndex),
-        [if (_hasListeners) this, ...oldParent._observers],
-      );
-    }
+    _report(TreeRemoveChange(node: this, parent: oldParent, index: oldIndex), [
+      if (_hasListeners) this,
+      ...oldParent._observers,
+    ]);
+  }
 
-    if (newParent != null) {
+  // ...........................................................................
+  /// Queues the report that this node has been put into [parent]
+  void _reportAdded(Tree<T> parent, int index, List<Tree<T>> observers) {
+    if (observers.isNotEmpty) {
       _report(
-        TreeAddChange(node: this, parent: newParent, index: newIndex),
-        _observers,
+        TreeAddChange(node: this, parent: parent, index: index),
+        observers,
       );
     }
   }

@@ -500,6 +500,12 @@ void main() {
             );
           });
 
+          test('and the path has wildcards', () {
+            expect(() => root.findNode('/*'), throwsException);
+            expect(() => me.findNode('/*/unknown'), throwsException);
+            expect(() => me.findNode('/*/*/*/unknown'), throwsException);
+          });
+
           test('and an ancestor node is not found', () {
             var message = <String>[];
             try {
@@ -515,8 +521,11 @@ void main() {
                 '',
                 'Possible paths:',
                 '  - /grandpa/dad',
-                '  - /grandpa/dad/child',
-                '  - /grandpa/dad/child/grandchild',
+                '  - /grandpa/dad/me',
+                '  - /grandpa/dad/me/child',
+                '  - /grandpa/dad/me/child/grandchild',
+                '  - /grandpa/dad/brother',
+                '  - /grandpa/dad/sister',
               ]),
             );
           });
@@ -1275,6 +1284,62 @@ void main() {
         expect(() => dad.insertChild(3, me), throwsRangeError);
         expect(() => dad.insertChild(-1, me), throwsRangeError);
         expect(keys(), ['me', 'brother', 'sister']);
+      });
+
+      test('throws when the child is the node itself or above it', () {
+        expect(() => me.insertChild(0, dad), throwsArgumentError);
+        expect(() => me.insertChild(0, me), throwsArgumentError);
+        expect(dad.parent, same(grandpa));
+        expect(keys(), ['me', 'brother', 'sister']);
+      });
+    });
+
+    group('a node above another one', () {
+      test('cannot become its child with addChildren(children)', () {
+        expect(() => child.addChildren([grandpa]), throwsArgumentError);
+        expect(grandpa.parent, same(root));
+        expect(child.children.map((e) => e.key), ['grandchild']);
+      });
+
+      test('cannot get it, or itself, as its parent', () {
+        expect(() => dad.parent = child, throwsArgumentError);
+        expect(() => dad.parent = dad, throwsArgumentError);
+        expect(dad.parent, same(grandpa));
+      });
+
+      test('cannot be a child of a node that is created below it', () {
+        Tree<ExampleData> create(
+          Tree<ExampleData> parent,
+          Tree<ExampleData> c,
+        ) => Tree<ExampleData>(
+          key: 'new',
+          parent: parent,
+          data: ExampleData({}),
+          children: [c],
+        );
+
+        expect(() => create(me, dad), throwsArgumentError);
+        expect(() => create(brother, brother), throwsArgumentError);
+        expect(dad.parent, same(grandpa));
+        expect(brother.parent, same(dad));
+        expect(brother.children, isEmpty);
+      });
+    });
+
+    group('a node created with children', () {
+      test('tells the listeners of a child its new parent and place', () {
+        final heard = <String>[];
+        void listener(TreeChange<ExampleData> change) => heard.add('$change');
+        sister.addListener(listener);
+
+        Tree<ExampleData>(
+          key: 'other',
+          data: ExampleData({}),
+          children: [brother, sister],
+        );
+
+        expect(heard, ['/grandpa/dad: - sister at 1', '/: + sister at 1']);
+        sister.removeListener(listener);
       });
     });
 

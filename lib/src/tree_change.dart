@@ -57,13 +57,33 @@ final class TreeDataChange<T extends Json> extends TreeChange<T> {
   /// Returns true if the change touches the value at [path].
   ///
   /// This is the case when the value itself, something within it or
-  /// something it is a part of has changed.
-  bool touches(String path) =>
-      dataPath.isEmpty ||
-      path.isEmpty ||
-      dataPath == path ||
-      dataPath.startsWith('$path/') ||
-      path.startsWith('$dataPath/');
+  /// something it is a part of has changed. The [path] can be written the
+  /// way queries write it: `a/b`, `a.b` or `/a/b/`. An item of a list is
+  /// within the list: `list[1]` touches `list`.
+  bool touches(String path) {
+    if (dataPath.isEmpty || path.isEmpty || dataPath == path) {
+      return true;
+    }
+
+    final own = _segmentsOf(dataPath);
+    final other = _segmentsOf(path);
+    final shared = own.length < other.length ? own.length : other.length;
+
+    for (var i = 0; i < shared; i++) {
+      if (own[i] != other[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Splits at `/` and `.`, and before the `[` of an index
+  static List<String> _segmentsOf(String path) => path
+      .split(_separators)
+      .where((segment) => segment.isNotEmpty)
+      .toList(growable: false);
+
+  static final RegExp _separators = RegExp(r'[/.]|(?=\[)');
 
   @override
   String toString() => '${node.path}#$dataPath: $oldValue -> $newValue';

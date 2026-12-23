@@ -54,6 +54,42 @@ void main() {
         expect(texts(), ['/grandpa/dad/me#me: me -> null']);
       });
 
+      test('removed the way remove(query) does it: a segment is a key', () {
+        me.data['list'] = [1, 2, 3];
+        me.data['a[x]'] = 1;
+
+        me.remove('#list[0]');
+        expect(me.data['list'], [1, 2, 3]);
+        expect(changes, isEmpty);
+
+        me.remove('#a[x]');
+        expect(me.data.containsKey('a[x]'), isFalse);
+        expect(texts(), ['/grandpa/dad/me#a[x]: 1 -> null']);
+      });
+
+      test('without changing how set and remove fail', () {
+        String errorOf(void Function() action) {
+          try {
+            action();
+          } catch (error) {
+            return '$error';
+          }
+          return '';
+        }
+
+        // Nobody listens to this node
+        final quiet = Tree.example();
+
+        for (final action in <void Function(Tree<ExampleData>)>[
+          (node) => node.set('#me/x', 1),
+          (node) => node.remove('#me/x'),
+        ]) {
+          expect(errorOf(() => action(me)), isNotEmpty);
+          expect(errorOf(() => action(me)), errorOf(() => action(quiet)));
+        }
+        expect(changes, isEmpty);
+      });
+
       test('replaced as a whole', () {
         final data = ExampleData({'a': 1});
         me.data = data;
@@ -89,6 +125,20 @@ void main() {
         me.key = 'you';
         me.key = 'you';
         expect(texts(), ['/grandpa/dad/you: key me -> you']);
+      });
+
+      test('that a constructor changes to be unique, at once', () {
+        Tree<ExampleData>(
+          key: 'new',
+          parent: root,
+          data: ExampleData({}),
+          children: [node('a'), node('a')],
+        );
+        expect(texts(), [
+          '/: + new at 1',
+          '/new/a0: key a -> a0',
+          '/new/a1: key a -> a1',
+        ]);
       });
 
       test('that are changed to be unique', () {
@@ -152,6 +202,46 @@ void main() {
         );
         expect(texts(), ['/grandpa/dad: - sister at 2']);
       });
+
+      test('with a new node as a whole, and not child by child', () {
+        Tree<ExampleData>(
+          key: 'new',
+          parent: root,
+          data: ExampleData({}),
+          children: [sister, node('fresh')],
+        );
+        expect(texts(), ['/grandpa/dad: - sister at 2', '/: + new at 1']);
+      });
+
+      test('with the place a child has in the end, if it is given twice', () {
+        final atSister = <String>[];
+        void listener(TreeChange<ExampleData> change) =>
+            atSister.add('$change');
+        sister.addListener(listener);
+
+        final other = Tree<ExampleData>(
+          key: 'other',
+          data: ExampleData({}),
+          children: [sister, brother, sister],
+        );
+
+        expect(other.children, [brother, sister]);
+        expect(atSister, ['/grandpa/dad: - sister at 2', '/: + sister at 1']);
+        sister.removeListener(listener);
+      });
+
+      test('when a constructor fails after it has taken a node over', () {
+        brother.isReadOnly = true;
+        expect(
+          () => Tree<ExampleData>(
+            key: 'other',
+            data: ExampleData({}),
+            children: [sister, brother],
+          ),
+          throwsException,
+        );
+        expect(texts(), ['/grandpa/dad: - sister at 2']);
+      });
     });
 
     group('calls the listeners', () {
@@ -200,6 +290,45 @@ void main() {
         me.removeListener(answer);
       });
 
+      test('but not a listener another one has removed meanwhile', () {
+        final calls = <String>[];
+        void second(TreeChange<ExampleData> _) => calls.add('second');
+        void first(TreeChange<ExampleData> _) {
+          calls.add('first');
+          me.removeListener(second);
+        }
+
+        me
+          ..addListener(first)
+          ..addListener(second)
+          ..set('#me', 'x');
+
+        expect(calls, ['first']);
+        me.removeListener(first);
+      });
+
+      test('but not a listener added after the change has happened', () {
+        final heard = <TreeChange<ExampleData>>[];
+        void first(TreeChange<ExampleData> change) {
+          if (change is TreeDataChange<ExampleData> && change.dataPath == 'a') {
+            me
+              ..set('#b', 1, extend: true)
+              ..addListener(heard.add);
+          }
+        }
+
+        me
+          ..addListener(first)
+          ..set('#a', 1, extend: true);
+        expect(heard, isEmpty);
+
+        me.set('#c', 1, extend: true);
+        expect(heard, hasLength(1));
+        me
+          ..removeListener(first)
+          ..removeListener(heard.add);
+      });
+
       test('and reports their errors to the zone', () {
         void fail(TreeChange<ExampleData> _) => throw StateError('failed');
         final errors = <Object>[];
@@ -225,14 +354,15 @@ void main() {
       expect(changes, isEmpty);
     });
 
-    test('also reports when nobody listens above the change', () {
-      final other = node('other')..addListener((_) {});
+    test('reports nothing when nobody listens above the change', () {
+      void ignore(TreeChange<ExampleData> _) {}
+      final other = node('other')..addListener(ignore);
       final lonely = node('lonely')
         ..set('#a', 1, extend: true)
         ..key = 'renamed';
       expect(lonely.key, 'renamed');
-      expect(other.isRoot, isTrue);
       expect(changes, isEmpty);
+      other.removeListener(ignore);
     });
   });
 
@@ -241,6 +371,12 @@ void main() {
       root.removeListener(changes.add);
       me.set('#me', 'x');
       me.parent = null;
+      Tree<ExampleData>(
+        key: 'other',
+        data: ExampleData({}),
+        children: [sister],
+      );
+      expect(sister.parent!.key, 'other');
       expect(changes, isEmpty);
     });
 
