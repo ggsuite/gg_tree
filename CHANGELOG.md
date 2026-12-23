@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add a blog post about the changes of a tree
+
 ### Changed
 
 - Upgrade the DNA
