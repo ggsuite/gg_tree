@@ -28,6 +28,7 @@
 
     // "<repo-b>": "why / API"
     "usedBy": {
+      "app_shell_prototype": "Tree, inheritance, change listeners, insertChild",
       "gg_router": "Tree, change listeners: structure and position of the routes",
       "gg_tree_expressions": "Tree, tree queries, node paths",
     },
