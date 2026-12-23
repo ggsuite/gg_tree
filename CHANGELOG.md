@@ -1,12 +1,29 @@
 # Changelog
 
-## Unreleased
+## 2.9.0 - 2026-12-23
+
+### Added
+
+- Add a blog post about the changes of a tree
 
 ### Changed
 
 - Upgrade the DNA
 - Upgrade the SDK, the dependencies and the DNA
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
+- Report the changes of a tree to listeners
+- Name the users in index.jsonc
+- Fix what a review of the change reports has found
+
+### Fixed
+
+- `setReadOnly(false, recursive: true)` makes the nodes below writable again
+- `visit(topDown: false)` applies `where`
+- `findNode` and `findNodeOrNull` find absolute paths at the root and in
+other branches, and list existing paths when a path leads nowhere
+- `set` and `remove` do not write into a read-only node a query addresses
+- A key validator of one's own is the only rule for keys
+- A node cannot become a child of itself or of a node below it
 
 ## 2.8.0 - 2026-09-02
 

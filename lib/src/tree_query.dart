@@ -25,6 +25,13 @@ class TreeQuery {
   late final String data;
 
   // ...........................................................................
+  /// Returns the data part as a plain path, e.g. `a/b` for `#/a.b/`
+  late final String dataPath = data
+      .split(_dataSeparators)
+      .where((segment) => segment.isNotEmpty)
+      .join('/');
+
+  // ...........................................................................
   /// Returns true when searching to the root
   late final bool searchToRoot =
       node.isEmpty || !(firstNodeSegment == '.' || firstNodeSegment == '..');
@@ -62,6 +69,8 @@ class TreeQuery {
   // ######################
 
   static final RegExp _lowerCaseLetters = RegExp(r'[a-z]+');
+
+  static final RegExp _dataSeparators = RegExp('[/.]');
 
   final String _q;
 

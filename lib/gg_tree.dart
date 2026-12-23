@@ -9,5 +9,6 @@ library;
 export 'src/child_iterator.dart';
 export 'src/tools.dart';
 export 'src/tree.dart';
+export 'src/tree_change.dart';
 export 'src/tree_data.dart';
 export 'src/tree_query.dart';
