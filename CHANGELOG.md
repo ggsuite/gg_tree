@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.9.0 - 2026-12-23
 
 ### Added
 
@@ -14,16 +14,6 @@
 - Report the changes of a tree to listeners
 - Name the users in index.jsonc
 - Fix what a review of the change reports has found
-
-Deliver the reports of a constructor at its end, also when it fails
-Report a node created with children as a whole
-Do not call a listener that was removed, nor one added after the change
-Let touches() understand items of lists and other spellings of a path
-Report what remove() really removes, and fail as without a listener
-Keep attaching many children fast while any tree has a listener
-Refuse to make a node a child of itself or of a node below it
-List existing paths when an absolute path leads nowhere
-Describe the new methods in the README and the fixes in the CHANGELOG
 
 ### Fixed
 
