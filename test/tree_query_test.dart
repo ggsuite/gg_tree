@@ -83,6 +83,18 @@ void main() {
       });
     });
 
+    group('dataPath', () {
+      for (final query in ['#a/b', '#/a/b/', '#a.b', '#.a.b']) {
+        test('is a/b for $query', () {
+          expect(TreeQuery(query).dataPath, 'a/b');
+        });
+      }
+
+      test('is empty when all data are addressed', () {
+        expect(TreeQuery('./#').dataPath, isEmpty);
+      });
+    });
+
     group('nodePathSegments', () {
       test('returns the node path segments', () {
         expect(TreeQuery('a/b/c/d/e#x/y/z').nodeSegments, [

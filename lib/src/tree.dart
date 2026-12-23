@@ -5,11 +5,13 @@
 // found in the LICENSE file in the root of this package.
 
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:gg_json/gg_json.dart';
 import 'package:gg_tree/gg_tree.dart';
 
 part 'ls.dart';
+part 'report.dart';
 
 const _isValidJsonKey = isValidJsonKey;
 
@@ -66,6 +68,7 @@ class Tree<T extends Json> {
   set key(String value) {
     _throwWhenReadonly();
     _throwIfNotValidJsonKey(value);
+    final oldKey = _key;
     _key = value;
     originalKey = value;
 
@@ -73,10 +76,15 @@ class Tree<T extends Json> {
     // call would invalidate the structure caches for the new key.
     _structureEpoch++;
 
+    _reportKey(oldKey);
     parent?._makeKeysUnique();
+    _Reports.deliver();
   }
 
-  /// Function to validate json keys
+  /// Function to validate json keys.
+  ///
+  /// The default allows JSON identifiers that do not start with an
+  /// underscore. A function of your own is the only rule that counts.
   final bool Function(String key) isValidJsonKey;
 
   /// The original unnamed key.
@@ -94,7 +102,10 @@ class Tree<T extends Json> {
   /// Sets the data
   set data(T value) {
     _throwWhenReadonly();
+    final oldValue = _data;
     _data = value;
+    _reportData('', oldValue: oldValue, newValue: value, observers: _observers);
+    _Reports.deliver();
   }
 
   // ...........................................................................
@@ -140,6 +151,9 @@ class Tree<T extends Json> {
   set parent(Tree<T>? parent) {
     _throwWhenReadonly();
 
+    final oldParent = _parent;
+    final oldIndex = _indexToReport(oldParent);
+
     // Also bump here: on detach (parent = null) the old parent loses a
     // child without any _makeKeysUnique call being made.
     _structureEpoch++;
@@ -151,7 +165,9 @@ class Tree<T extends Json> {
       _parent?._children.add(this);
     }
 
+    _reportPlace(oldParent, oldIndex);
     _parent?._makeKeysUnique();
+    _Reports.deliver();
   }
 
   /// Returns the parent node or null if this is the root
@@ -178,26 +194,31 @@ class Tree<T extends Json> {
       // that code must not see stale caches.
       for (final child in children) {
         child._throwWhenReadonly();
-
-        // Re-adding an existing child moves it to the end
-        if (identical(child._parent, this)) {
-          _children
-            ..remove(child)
-            ..add(child);
-          _structureEpoch++;
-          continue;
-        }
-
-        child._parent?._children.remove(child);
-        child._parent = this;
-        _children.add(child);
-        _structureEpoch++;
+        child._moveTo(this, _children.length);
       }
     } finally {
       // Also when a child throws mid-batch, the keys of the children
       // attached before must be made unique.
       _makeKeysUnique();
+      _Reports.deliver();
     }
+  }
+
+  /// Inserts a child at a given position among the children.
+  ///
+  /// - [index] The position the child has afterwards
+  /// - [child] The node to be inserted. It is removed from its old parent. A
+  ///   node that already is a child of this node moves to the new position.
+  void insertChild(int index, Tree<T> child) {
+    child._throwWhenReadonly();
+
+    final isMove = identical(child._parent, this);
+    final maxIndex = isMove ? _children.length - 1 : _children.length;
+    RangeError.checkValueInInterval(index, 0, maxIndex, 'index');
+
+    child._moveTo(this, index);
+    _makeKeysUnique();
+    _Reports.deliver();
   }
 
   /// Returns a child by its key or null if not found
@@ -275,6 +296,14 @@ class Tree<T extends Json> {
   /// Returns a json value for this query or null if query could not be resolved
   V get<V>(String query) => _get(query);
 
+  /// Returns a json value for this query together with the node it comes
+  /// from, or null if the query could not be resolved.
+  ///
+  /// The origin tells an own value from an inherited one: it is the node the
+  /// value is stored in.
+  ({V value, Tree<T> origin})? getWithOriginOrNull<V>(String query) =>
+      _getWithOriginOrNull(query);
+
   /// Write a value into this node
   void set<V>(String key, V value, {bool extend = false}) {
     _throwWhenReadonly();
@@ -293,7 +322,7 @@ class Tree<T extends Json> {
     _isReadOnly = readOnly;
     if (recursive) {
       for (final child in children) {
-        child.setReadOnly(true, recursive: recursive);
+        child.setReadOnly(readOnly, recursive: recursive);
       }
     }
   }
@@ -303,6 +332,28 @@ class Tree<T extends Json> {
 
   /// Wether this tree node is readonly
   bool get isReadOnly => _isReadOnly;
+
+  // ...........................................................................
+  /// Calls [listener] on every change of this node and the nodes below it.
+  ///
+  /// - The listener is called right after the change and gets the changes in
+  ///   the order they have happened, also when a listener changes the tree
+  ///   itself.
+  /// - It is told what goes through the methods of the tree. Changes made
+  ///   directly in the map returned by [data] are not noticed.
+  /// - An error thrown by the listener is reported to the current zone and
+  ///   does not affect the change or other listeners.
+  void addListener(TreeListener<T> listener) {
+    (_listeners ??= []).add(listener);
+    _Reports.listenerCount++;
+  }
+
+  /// Removes a [listener] added before. Does nothing when it is unknown.
+  void removeListener(TreeListener<T> listener) {
+    if (_listeners?.remove(listener) == true) {
+      _Reports.listenerCount--;
+    }
+  }
 
   // ...........................................................................
   /// Converts this [JsonTree] to a JSON map
@@ -437,7 +488,7 @@ class Tree<T extends Json> {
       }
     }
 
-    if (!topDown) {
+    if (!topDown && matches) {
       visitor(this);
     }
   }
@@ -617,6 +668,10 @@ class Tree<T extends Json> {
 
   bool _isReadOnly = false;
 
+  /// The listeners of this node. Null while there are none, so that the
+  /// many nodes nobody listens to do not carry a list.
+  List<TreeListener<T>>? _listeners;
+
   // ...........................................................................
   /// Monotonically increasing counter, bumped on every structural mutation
   /// (key renames, parent changes, children list changes) of ANY tree.
@@ -728,8 +783,26 @@ class Tree<T extends Json> {
     // that cannot be there yet. Attach directly instead.
     if (parent != null) {
       parent._children.add(this);
+      _reportPlace(null, -1);
       parent._makeKeysUnique();
     }
+    _Reports.deliver();
+  }
+
+  // ...........................................................................
+  /// Takes this node out of its parent and puts it into [parent] at [index].
+  ///
+  /// The caller makes the keys unique and delivers the reports.
+  void _moveTo(Tree<T> parent, int index) {
+    final oldParent = _parent;
+    final oldIndex = _indexToReport(oldParent);
+    final siblings = parent._children;
+
+    oldParent?._children.remove(this);
+    _parent = parent;
+    siblings.insert(index > siblings.length ? siblings.length : index, this);
+    _structureEpoch++;
+    _reportPlace(oldParent, oldIndex);
   }
 
   FutureOr<void> _visitFutureOr(
@@ -805,8 +878,12 @@ class Tree<T extends Json> {
         }
 
         child._throwWhenReadonly();
-        child._parent?._children.remove(child);
-        child._parent = this;
+        final oldParent = child._parent;
+        final oldIndex = child._indexToReport(oldParent);
+        oldParent?._children.remove(child);
+        child
+          .._parent = this
+          .._reportPlace(oldParent, oldIndex);
       }
     } catch (_) {
       // Children attached before the throw keep pointing to this node.
@@ -836,9 +913,10 @@ class Tree<T extends Json> {
   }
 
   // ...........................................................................
-  /// Override this method in subclasses to enforce custom key rules
+  /// Forbids a leading underscore, unless the keys have rules of their own
   void _throwOnForbiddenKey() {
-    if (key.startsWith('_')) {
+    final hasOwnRules = isValidJsonKey != _isValidJsonKey;
+    if (!hasOwnRules && key.startsWith('_')) {
       throw Exception('Key "$key" must not start with _');
     }
   }
@@ -946,9 +1024,7 @@ class Tree<T extends Json> {
       if (dataNode != null) {
         didFindAnyNode = true;
 
-        final value = q.readsNodeInfo
-            ? dataNode._treeInfo<V>(q.nodeInfoPath)
-            : dataNode._data.getOrNull<V>(q.data);
+        final value = dataNode._valueOrNull<V>(q);
 
         if (value != null) {
           return value;
@@ -976,6 +1052,31 @@ class Tree<T extends Json> {
   }
 
   // ...........................................................................
+  /// Returns the value [query] addresses within this node
+  V? _valueOrNull<V>(TreeQuery query) => query.readsNodeInfo
+      ? _treeInfo<V>(query.nodeInfoPath)
+      : _data.getOrNull<V>(query.data);
+
+  // ...........................................................................
+  ({V value, Tree<T> origin})? _getWithOriginOrNull<V>(String query) {
+    final q = _parseQuery(query);
+
+    for (Tree<T>? node = this; node != null; node = node._parent) {
+      final origin = node._relative(q.nodeSegments);
+      final value = origin?._valueOrNull<V>(q);
+      if (value != null) {
+        return (value: value, origin: origin!);
+      }
+
+      if (!q.searchToRoot) {
+        break;
+      }
+    }
+
+    return null;
+  }
+
+  // ...........................................................................
   V _get<V>(String query) {
     final result = _getOrNull<V>(query, throwWhenNotFound: true);
     if (result == null) {}
@@ -986,20 +1087,42 @@ class Tree<T extends Json> {
   // ...........................................................................
   void _set<V>(String query, V value, {bool extend = false}) {
     final q = _parseQuery(query);
-    final node = findNode(q.node);
+    final node = findNode(q.node).._throwWhenReadonly();
+    final observers = node._observers;
+    final oldValue = observers.isEmpty ? null : node._dataBefore(q);
+
     node.data.set<V>(q.data, value, extend: extend);
+
+    node._reportData(
+      q.dataPath,
+      oldValue: oldValue,
+      newValue: value,
+      observers: observers,
+    );
+    _Reports.deliver();
   }
 
   // ...........................................................................
   void _remove(String query) {
     final q = _parseQuery(query);
 
-    final node = findNode(q.node);
+    final node = findNode(q.node).._throwWhenReadonly();
+    final observers = node._observers;
+    final oldValue = observers.isEmpty ? null : node._dataBefore(q);
+
     if (q.data.isEmpty) {
       node.data.clear();
     }
 
     node.data.removeValue(q.data);
+
+    node._reportData(
+      q.dataPath,
+      oldValue: oldValue,
+      newValue: null,
+      observers: observers,
+    );
+    _Reports.deliver();
   }
 
   // ...........................................................................
@@ -1094,7 +1217,10 @@ class Tree<T extends Json> {
         counts[nodKey] = count + 1;
         nodKey = '$nodKey$count';
       }
-      node._key = nodKey;
+      final oldKey = node._key;
+      node
+        .._key = nodKey
+        .._reportKey(oldKey);
     }
   }
 
@@ -1255,6 +1381,21 @@ class Tree<T extends Json> {
       return root;
     }
 
+    // Without wildcards the path addresses one node, wherever this node is
+    final hasWildcards = segments.any((e) => e == '*' || e == '**');
+    final literal = hasWildcards ? null : root._relative(segments);
+    if (literal != null) {
+      return literal;
+    }
+
+    // Wildcards stand for ancestors, and the root has none
+    if (isRoot) {
+      if (throwWhenNotFound) {
+        _throwAbsolutePathNotFound(segments, this, const []);
+      }
+      return null;
+    }
+
     // Get all ancestors from root to this node
     final nodes = ancestors(
       includeSelf: true,
@@ -1321,10 +1462,11 @@ class Tree<T extends Json> {
     Tree<T> node,
     List<String> okSegments,
   ) {
-    final prefix = okSegments.join('/');
-    final possiblePaths = node
-        .ls(showProps: false)
-        .map((e) => '  - /$prefix${e.substring(1)}');
+    final prefix = okSegments.map((segment) => '/$segment').join();
+    final possiblePaths = node.ls(showProps: false).map((e) {
+      final path = '$prefix${e.substring(1)}';
+      return '  - ${path.isEmpty ? '/' : path}';
+    });
 
     throw Exception(
       [

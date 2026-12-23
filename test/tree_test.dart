@@ -113,6 +113,16 @@ void main() {
         });
       });
 
+      test('leaves all key rules to a validator of its own', () {
+        final tree = Tree<ExampleData>(
+          key: '_ROOT_',
+          data: ExampleData({}),
+          isValidJsonKey: (key) => key != 'forbidden',
+        );
+        expect(tree.key, '_ROOT_');
+        expect(() => tree.key = 'forbidden', throwsException);
+      });
+
       group('reassigns all children to the new parent', () {
         test('for root constructors', () {
           // Before
@@ -616,6 +626,36 @@ void main() {
           expect(me.findNodeOrNull('/grandpa/**/me/child'), same(child));
           expect(me.findNodeOrNull('/**/me/child'), same(child));
         });
+      });
+    });
+
+    group('findNode(path) with an absolute path', () {
+      test('works from the root', () {
+        expect(root.findNode('/grandpa'), same(grandpa));
+        expect(root.findNode('/grandpa/dad/me'), same(me));
+      });
+
+      test('finds nodes in other branches', () {
+        expect(me.findNode('/grandpa/dad/brother'), same(brother));
+        expect(brother.findNode('/grandpa/dad/me/child'), same(child));
+      });
+
+      test('returns null or throws at the root when nothing is found', () {
+        expect(root.findNodeOrNull('/unknown'), isNull);
+        expect(root.findNodeOrNull('/*'), isNull);
+        expect(
+          () => root.findNode('/unknown'),
+          throwsA(
+            isA<Exception>().having(
+              (e) => '$e',
+              'message',
+              allOf(
+                contains('Could not find node "/unknown"'),
+                contains('  - /grandpa/dad/me'),
+              ),
+            ),
+          ),
+        );
       });
     });
 
@@ -1177,6 +1217,82 @@ void main() {
       });
     });
 
+    group('getWithOriginOrNull(query)', () {
+      test('returns an own value with the node itself', () {
+        final result = me.getWithOriginOrNull<String>('#hiMe')!;
+        expect(result.value, 'Hi from me.');
+        expect(result.origin, same(me));
+      });
+
+      test('returns an inherited value with the ancestor it is from', () {
+        final result = me.getWithOriginOrNull<String>('#hiRoot')!;
+        expect(result.value, 'Hi from root.');
+        expect(result.origin, same(root));
+      });
+
+      test('returns the child a value is from', () {
+        final result = dad.getWithOriginOrNull<String>('me#hiMe')!;
+        expect(result.origin, same(me));
+      });
+
+      test('returns node info', () {
+        final result = me.getWithOriginOrNull<String>('#node/key')!;
+        expect(result.value, 'me');
+      });
+
+      test('returns null when nothing is found', () {
+        expect(me.getWithOriginOrNull<String>('#unknown'), isNull);
+        expect(me.getWithOriginOrNull<String>('./#hiRoot'), isNull);
+      });
+    });
+
+    group('insertChild(index, child)', () {
+      List<String> keys() => dad.children.map((e) => e.key).toList();
+
+      test('inserts a new child at the position', () {
+        final other = Tree<ExampleData>(key: 'new', data: ExampleData({}));
+        dad.insertChild(1, other);
+        expect(keys(), ['me', 'new', 'brother', 'sister']);
+        expect(other.parent, same(dad));
+      });
+
+      test('moves an existing child to the position', () {
+        dad.insertChild(2, me);
+        expect(keys(), ['brother', 'sister', 'me']);
+        dad.insertChild(0, me);
+        expect(keys(), ['me', 'brother', 'sister']);
+      });
+
+      test('takes a child from another parent', () {
+        dad.insertChild(0, child);
+        expect(keys(), ['child', 'me', 'brother', 'sister']);
+        expect(me.children, isEmpty);
+      });
+
+      test('throws when the position does not exist', () {
+        final other = Tree<ExampleData>(key: 'new', data: ExampleData({}));
+        expect(() => dad.insertChild(4, other), throwsRangeError);
+        expect(() => dad.insertChild(3, me), throwsRangeError);
+        expect(() => dad.insertChild(-1, me), throwsRangeError);
+        expect(keys(), ['me', 'brother', 'sister']);
+      });
+    });
+
+    group('addListener(listener), removeListener(listener)', () {
+      test('start and stop the reports of changes', () {
+        final changes = <TreeChange<ExampleData>>[];
+        root.addListener(changes.add);
+        me.set('#me', 'you');
+        expect(changes.single.node, same(me));
+
+        root
+          ..removeListener(changes.add)
+          ..removeListener(changes.add);
+        me.set('#me', 'me');
+        expect(changes, hasLength(1));
+      });
+    });
+
     group('setReadOnly', () {
       group('with recursive = true', () {
         test('sets all children to readonly', () {
@@ -1193,6 +1309,14 @@ void main() {
           expect(child.isReadOnly, isTrue);
           expect(grandchild.isReadOnly, isTrue);
         });
+      });
+
+      test('with readOnly = false and recursive = true '
+          'makes all children writable again', () {
+        root
+          ..setReadOnly(true, recursive: true)
+          ..setReadOnly(false, recursive: true);
+        expect(root.lsNodes().where((e) => e.isReadOnly), isEmpty);
       });
 
       group('with recursive false', () {
@@ -1237,6 +1361,19 @@ void main() {
           }
 
           expect(message, ['Tree node "root" is readonly']);
+        });
+
+        test('when the query addresses a readonly node', () {
+          dad.isReadOnly = true;
+          final throwsReadonly = throwsA(
+            isA<Exception>().having(
+              (e) => '$e',
+              'message',
+              contains('Tree node "dad" is readonly'),
+            ),
+          );
+          expect(() => me.set('../#isAncestor', true), throwsReadonly);
+          expect(() => me.remove('../#isAncestor'), throwsReadonly);
         });
       });
     });
@@ -1719,6 +1856,16 @@ void main() {
             'grandpa',
             'root',
           ]);
+        });
+
+        test('and only the nodes matching where when bottom up', () {
+          final visitedKeys = <String>[];
+          root.visit(
+            (node) => visitedKeys.add(node.key),
+            topDown: false,
+            where: (node) => node.key.startsWith('grand'),
+          );
+          expect(visitedKeys, ['grandchild', 'grandpa']);
         });
       });
 

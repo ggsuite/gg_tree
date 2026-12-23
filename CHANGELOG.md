@@ -7,6 +7,17 @@
 - Upgrade the DNA
 - Upgrade the SDK, the dependencies and the DNA
 - Upgrade the SDK and the DNA and run migrate_doc_structure.dart
+- Report the changes of a tree to listeners
+
+Add addListener and removeListener with typed changes
+Add getWithOriginOrNull to get a value with the node it is from
+Add insertChild to insert or move a child to a position
+Leave the key rules completely to a validator of its own
+Fix setReadOnly(false, recursive: true)
+Fix visit(topDown: false) ignoring where
+Fix findNode for absolute paths at the root and in other branches
+Fix set and remove writing into read only nodes
+Add index.jsonc
 
 ## 2.8.0 - 2026-09-02
 
